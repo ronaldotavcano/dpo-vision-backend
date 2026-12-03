@@ -1,13 +1,18 @@
-from pathlib import Path
+import io
+import re
+import zipfile
+from pathlib import Path, PureWindowsPath
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from dpo_vision.application.ocr import AnalyzeDocument
 from dpo_vision.domain.errors import InvalidDocumentError, OcrUnavailableError, SemanticSearchUnavailableError
 from dpo_vision.infrastructure.gemini import GeminiSemanticSearch
 from dpo_vision.infrastructure.ocr import TesseractPdfProcessor
+from dpo_vision.infrastructure.pdf_export import highlight_pdf, redact_pdf
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
@@ -35,3 +40,48 @@ async def executar_tesseract(arquivo: UploadFile, prompt: str = Form(...)):
         await arquivo.close()
     return {"mensagem": "Arquivo processado.", "nome_arquivo": arquivo.filename,
             "dados": result.as_tsv(), "palavras_selecionadas": words}
+
+
+@app.post("/tesseract/lote", response_class=Response,
+          responses={200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}},
+                           "description": "ZIP com os PDFs marcados"}})
+async def executar_tesseract_lote(
+    arquivos: list[UploadFile] = File(
+        ..., json_schema_extra={"items": {"type": "string", "format": "binary"}}
+    ),
+    prompt: str = Form(...),
+    modo: str = Form("marcar"),
+):
+    try:
+        if not prompt.strip():
+            raise HTTPException(status_code=400, detail="O prompt não pode estar vazio.")
+        if modo not in {"marcar", "ocultar"}:
+            raise HTTPException(status_code=400, detail="O modo deve ser marcar ou ocultar.")
+        output = io.BytesIO()
+        used_names = set()
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+            for arquivo in arquivos:
+                filename = PureWindowsPath((arquivo.filename or "documento.pdf").replace("/", "\\")).name
+                stem = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", Path(filename).stem).strip(" .") or "documento"
+                label = "ocultado" if modo == "ocultar" else "marcado"
+                name = f"{stem}-{label}.pdf"
+                suffix = 2
+                while name.casefold() in used_names:
+                    name = f"{stem}-{label}-{suffix}.pdf"
+                    suffix += 1
+                used_names.add(name.casefold())
+                content = await arquivo.read()
+                try:
+                    _, words = await run_in_threadpool(get_processor().execute, content, prompt)
+                    export = redact_pdf if modo == "ocultar" else highlight_pdf
+                    marked = await run_in_threadpool(export, content, words)
+                except InvalidDocumentError as exc:
+                    raise HTTPException(status_code=400, detail=f"{filename}: {exc}") from exc
+                except (OcrUnavailableError, SemanticSearchUnavailableError) as exc:
+                    raise HTTPException(status_code=503, detail=f"{filename}: {exc}") from exc
+                archive.writestr(name, marked)
+        return Response(content=output.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="documentos-{label}s.zip"'})
+    finally:
+        for arquivo in arquivos:
+            await arquivo.close()
