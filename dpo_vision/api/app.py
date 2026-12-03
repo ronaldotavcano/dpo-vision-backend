@@ -51,15 +51,12 @@ async def executar_tesseract_lote(
         ..., json_schema_extra={"items": {"type": "string", "format": "binary"}}
     ),
     prompt: str = Form(...),
-    modo: str | None = Form(None),
     ocultar: Literal["0", "1"] = Query("0"),
     marcacao_cor: str = Query("f3cb48", pattern=r"^#?[0-9a-fA-F]{6}$"),
 ):
     try:
         if not prompt.strip():
             raise HTTPException(status_code=400, detail="O prompt não pode estar vazio.")
-        if modo is not None:
-            raise HTTPException(status_code=400, detail="O campo modo foi substituído pelo parâmetro ocultar na URL.")
         color_hex = marcacao_cor.lstrip("#")
         color = tuple(int(color_hex[index:index + 2], 16) / 255 for index in (0, 2, 4))
         output = io.BytesIO()

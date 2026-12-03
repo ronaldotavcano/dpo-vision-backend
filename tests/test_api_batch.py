@@ -75,6 +75,7 @@ class BatchApiTest(unittest.TestCase):
         reference = body["content"]["multipart/form-data"]["schema"]["$ref"]
         properties = schema["components"]["schemas"][reference.rsplit("/", 1)[-1]]["properties"]
         self.assertEqual(properties["arquivos"]["items"]["format"], "binary")
+        self.assertNotIn("modo", properties)
 
     def test_redaction_removes_text_content(self):
         source = make_pdf()
@@ -115,8 +116,15 @@ class BatchApiTest(unittest.TestCase):
         for params in ({"ocultar": "2"}, {"marcacao_cor": "red"}):
             response = self.client.post("/tesseract/lote", params=params, data={"prompt": "dados"}, files=files)
             self.assertEqual(response.status_code, 422)
-        response = self.client.post("/tesseract/lote", data={"prompt": "dados", "modo": "ocultar"}, files=files)
-        self.assertEqual(response.status_code, 400)
+
+    @patch("dpo_vision.api.app.get_processor", return_value=FakeProcessor())
+    def test_legacy_modo_field_does_not_override_ocultar(self, _get_processor):
+        files = [("arquivos", ("a.pdf", make_pdf(), "application/pdf"))]
+        response = self.client.post("/tesseract/lote", params={"ocultar": "0"},
+                                    data={"prompt": "dados", "modo": "ocultar"}, files=files)
+        self.assertEqual(response.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            self.assertEqual(archive.namelist(), ["a-marcado.pdf"])
 
 
 if __name__ == "__main__":
