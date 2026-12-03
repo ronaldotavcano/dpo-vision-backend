@@ -118,14 +118,19 @@ O texto extraído e o prompt são enviados ao Google. Avalie o tratamento e as r
 Envie um ou mais campos `arquivos` com PDFs e um campo `prompt` comum, usando `multipart/form-data`:
 
 ```powershell
-curl.exe -X POST http://127.0.0.1:8000/tesseract/lote -F "arquivos=@contrato.pdf" -F "arquivos=@politica.pdf" -F "prompt=Identifique os trechos sobre tratamento de dados pessoais"
+curl.exe -X POST "http://127.0.0.1:8000/tesseract/lote?ocultar=0&marcacao_cor=ff0000" -F "arquivos=@contrato.pdf" -F "arquivos=@politica.pdf" -F "prompt=Identifique os trechos sobre tratamento de dados pessoais" -o documentos.zip
 ```
 
-A resposta é um download `application/zip` chamado `documentos-marcados.zip`, contendo um PDF por arquivo enviado. Cada PDF é analisado separadamente, com sua própria chamada ao Gemini, e recebe marcações amarelas com 65% de opacidade, como na exportação padrão do frontend. O texto original permanece no PDF; as marcações são retângulos visuais e não removem conteúdo. Nomes repetidos recebem sufixos numéricos.
+A resposta é um download `application/zip`, contendo um PDF por arquivo enviado. Cada PDF é analisado separadamente, com sua própria chamada ao Gemini. Por padrão, recebe marcações amarelas com 65% de opacidade, como na exportação padrão do frontend. Nomes repetidos recebem sufixos numéricos.
 
 Se qualquer arquivo falhar, o processamento é interrompido e nenhum ZIP parcial é retornado. A resposta informa o nome do arquivo e o erro: 400 para PDF inválido ou prompt vazio, 422 para campos obrigatórios ausentes e 503 para falhas do OCR ou Gemini. Para salvar a resposta do exemplo acima, adicione `-o documentos-marcados.zip` ao comando.
 
-O campo opcional `modo` aceita `marcar` (padrão) ou `ocultar`. Em `ocultar`, o conteúdo nas áreas identificadas é removido do PDF e substituído por retângulos pretos. Revise o resultado: o OCR e o Gemini podem deixar dados pessoais sem identificação, e o processamento não garante anonimização completa nem conformidade com a LGPD.
+Os parâmetros opcionais são enviados na URL:
+
+- `ocultar=0` (padrão) destaca os trechos e mantém o texto selecionável. `ocultar=1` cobre os trechos identificados de preto e gera um novo PDF de imagens, sem texto selecionável ou metadados do original.
+- `marcacao_cor` define a cor dos destaques como seis dígitos hexadecimais, por exemplo `ff0000` para vermelho; o padrão é `f3cb48`. Para incluir `#` na URL, codifique-o como `%23`. A cor não altera as tarjas pretas de `ocultar=1`.
+
+Revise o resultado: o OCR e o Gemini podem deixar dados pessoais sem identificação, e o processamento não garante anonimização completa nem conformidade com a LGPD. A opção `modo` anterior foi substituída por `ocultar` na URL.
 
 ## Organização
 

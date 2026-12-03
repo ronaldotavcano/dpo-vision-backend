@@ -2,9 +2,10 @@ import io
 import re
 import zipfile
 from pathlib import Path, PureWindowsPath
+from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
@@ -50,20 +51,24 @@ async def executar_tesseract_lote(
         ..., json_schema_extra={"items": {"type": "string", "format": "binary"}}
     ),
     prompt: str = Form(...),
-    modo: str = Form("marcar"),
+    modo: str | None = Form(None),
+    ocultar: Literal["0", "1"] = Query("0"),
+    marcacao_cor: str = Query("f3cb48", pattern=r"^#?[0-9a-fA-F]{6}$"),
 ):
     try:
         if not prompt.strip():
             raise HTTPException(status_code=400, detail="O prompt não pode estar vazio.")
-        if modo not in {"marcar", "ocultar"}:
-            raise HTTPException(status_code=400, detail="O modo deve ser marcar ou ocultar.")
+        if modo is not None:
+            raise HTTPException(status_code=400, detail="O campo modo foi substituído pelo parâmetro ocultar na URL.")
+        color_hex = marcacao_cor.lstrip("#")
+        color = tuple(int(color_hex[index:index + 2], 16) / 255 for index in (0, 2, 4))
         output = io.BytesIO()
         used_names = set()
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
             for arquivo in arquivos:
                 filename = PureWindowsPath((arquivo.filename or "documento.pdf").replace("/", "\\")).name
                 stem = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", Path(filename).stem).strip(" .") or "documento"
-                label = "ocultado" if modo == "ocultar" else "marcado"
+                label = "ocultado" if ocultar == "1" else "marcado"
                 name = f"{stem}-{label}.pdf"
                 suffix = 2
                 while name.casefold() in used_names:
@@ -73,8 +78,10 @@ async def executar_tesseract_lote(
                 content = await arquivo.read()
                 try:
                     _, words = await run_in_threadpool(get_processor().execute, content, prompt)
-                    export = redact_pdf if modo == "ocultar" else highlight_pdf
-                    marked = await run_in_threadpool(export, content, words)
+                    if ocultar == "1":
+                        marked = await run_in_threadpool(redact_pdf, content, words)
+                    else:
+                        marked = await run_in_threadpool(highlight_pdf, content, words, color)
                 except InvalidDocumentError as exc:
                     raise HTTPException(status_code=400, detail=f"{filename}: {exc}") from exc
                 except (OcrUnavailableError, SemanticSearchUnavailableError) as exc:

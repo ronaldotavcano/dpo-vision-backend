@@ -86,7 +86,37 @@ class BatchApiTest(unittest.TestCase):
         result = redact_pdf(source, [word])
         with pymupdf.open(stream=result, filetype="pdf") as doc:
             self.assertNotIn("Original", doc[0].get_text())
-            self.assertIn("text", doc[0].get_text())
+            self.assertEqual(doc[0].get_text(), "")
+            image = doc.extract_image(doc[0].get_images()[0][0])
+            pix = pymupdf.Pixmap(image["image"])
+            self.assertEqual(pix.pixel(int((rect.x0 + rect.width / 2) * 200 / 72),
+                                       int((rect.y0 + rect.height / 2) * 200 / 72)), (0, 0, 0))
+
+    @patch("dpo_vision.api.app.get_processor", return_value=FakeProcessor())
+    def test_query_controls_color_and_image_only_redaction(self, _get_processor):
+        for mode in ("0", "1"):
+            files = [("arquivos", ("a.pdf", make_pdf(90), "application/pdf"))]
+            response = self.client.post("/tesseract/lote", params={"ocultar": mode, "marcacao_cor": "ff0000"},
+                                        data={"prompt": "dados"}, files=files)
+            self.assertEqual(response.status_code, 200)
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                with pymupdf.open(stream=archive.read(archive.namelist()[0]), filetype="pdf") as pdf:
+                    pix = pdf[0].get_pixmap(alpha=False)
+                    pixel = pix.pixel(50, 70)
+                    if mode == "1":
+                        self.assertEqual(pdf[0].get_text(), "")
+                        self.assertEqual(pixel, (0, 0, 0))
+                    else:
+                        self.assertIn("Original text", pdf[0].get_text())
+                        self.assertGreater(pixel[0], pixel[1])
+
+    def test_invalid_query_parameters(self):
+        files = [("arquivos", ("a.pdf", make_pdf(), "application/pdf"))]
+        for params in ({"ocultar": "2"}, {"marcacao_cor": "red"}):
+            response = self.client.post("/tesseract/lote", params=params, data={"prompt": "dados"}, files=files)
+            self.assertEqual(response.status_code, 422)
+        response = self.client.post("/tesseract/lote", data={"prompt": "dados", "modo": "ocultar"}, files=files)
+        self.assertEqual(response.status_code, 400)
 
 
 if __name__ == "__main__":
